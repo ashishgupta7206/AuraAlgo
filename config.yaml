@@ -1,0 +1,141 @@
+# ============================================================
+# Kronos x Dhan multi-timeframe breakout trader
+# ============================================================
+
+# paper = log signals/trades to paper_trades.json (no real orders)
+# live  = place real orders on Dhan (also needs DHAN_LIVE_CONFIRM=YES in .env)
+mode: paper
+
+# NSE equity trading symbols (resolved to Dhan securityId via scrip master)
+symbols:
+  - RELIANCE
+  - TCS
+  - HDFCBANK
+  - INFY
+  - SBIN
+
+exchange_segment: NSE_EQ
+instrument: EQUITY
+
+# ---------------- Kronos model ----------------
+kronos:
+  model: NeoQuasar/Kronos-small          # Kronos-mini | Kronos-small | Kronos-base
+  tokenizer: NeoQuasar/Kronos-Tokenizer-base
+  device: auto                           # auto | cpu | cuda:0
+  max_context: 512
+  context: 400                           # historical bars fed to the model per timeframe
+  temperature: 1.0
+  top_p: 0.9
+  sample_count: 3                        # forecast paths averaged per prediction
+
+# Timeframes that must agree. pred_len = candles Kronos predicts ahead.
+# min_edge_pct = minimum expected up-move (%) for the timeframe to vote bullish.
+timeframes:
+  5m:  { pred_len: 6,  min_edge_pct: 0.05 }
+  15m: { pred_len: 6,  min_edge_pct: 0.08 }
+  30m: { pred_len: 5,  min_edge_pct: 0.10 }
+  1h:  { pred_len: 4,  min_edge_pct: 0.15 }
+  2h:  { pred_len: 3,  min_edge_pct: 0.20 }
+  3h:  { pred_len: 3,  min_edge_pct: 0.25 }
+  1d:  { pred_len: 3,  min_edge_pct: 0.40 }
+
+signals:
+  min_agree: 7          # how many of the 7 timeframes must vote bullish (7 = ALL match)
+
+# ---------------- Strategy mode ----------------
+# breakout : Kronos confirms an S/R breakout trigger (original strategy)
+# kronos   : Kronos-PRIMARY — vol-normalized multi-TF composite score decides,
+#            ATR stop, cross-sectional top-k ranking. No breakout required.
+#            (Research: Kronos forecasts monetize as RANKING signals across
+#            names, arXiv:2508.02739; single-name raw timing is weak, 2605.17724)
+strategy:
+  mode: breakout
+  min_score: 0.30          # composite (vol-units) needed to trade
+  min_consensus: 0.70      # fraction of timeframes agreeing on direction
+  top_k: 2                 # kronos mode: only the k best-scored symbols per scan trade
+  atr_stop_mult: 1.5       # stop = entry - k x ATR14 (trigger TF)
+  backtest_timeframes: [15m, 1h, 1d]   # TFs forecast per decision in kronos-mode backtest
+  # tf_weights: {5m: 0.5, 15m: 0.75, 30m: 1.0, 1h: 1.25, 2h: 1.25, 3h: 1.5, 1d: 2.0}
+
+# ---------------- Support / Resistance ----------------
+levels:
+  pivot_window: 5        # fractal wing size (bars on each side of a pivot)
+  cluster_tol_pct: 0.30  # merge pivots within this % into one level
+  min_touches: 2         # a level needs >= this many pivot touches
+  lookback_bars: 300     # bars scanned for pivots
+  level_timeframes: [15m, 1h, 1d]   # levels are built from these and merged
+
+# ---------------- Breakout confirmation ----------------
+breakout:
+  trigger_timeframe: 15m   # breakout must occur on this timeframe's last closed candle
+  within_bars: 3           # level must have been broken within the last N closed bars
+  buffer_pct: 0.05         # close must exceed level by this %
+  volume_multiplier: 1.5   # candle volume >= 1.5x average volume
+  volume_avg_period: 20    # bars used for average volume
+  kronos_must_confirm: true  # trigger-TF Kronos forecast high must stay above the broken level
+  cost_floor_mult: 2.0     # forecast move must exceed this x round-trip cost % (arXiv:2606.00060)
+
+# ---------------- Transaction costs (NSE intraday, Dhan) ----------------
+# Used in backtest labels AND the live cost floor. All values in % unless noted.
+costs:
+  brokerage_flat: 20.0         # Rs per executed order (Dhan: Rs20 or 0.03%, lower)
+  brokerage_pct: 0.03
+  stt_sell_pct: 0.025
+  exch_txn_pct: 0.00297
+  sebi_pct: 0.0001
+  stamp_buy_pct: 0.003
+  gst_pct: 18.0
+  slippage_pct_per_side: 0.03  # assumed slippage per side (3 bps)
+
+# ---------------- Machine learning (meta-labeling) ----------------
+ml:
+  enabled: true            # gate live signals with the trained model (if artifact exists)
+  backend: auto            # auto | lightgbm | histgb
+  max_holding_bars: 75     # triple-barrier time barrier (75 x 15m = 3 sessions)
+  cooldown_bars: 10        # min bars between backtest events per symbol
+  cv_splits: 5             # purged walk-forward folds
+  embargo_days: 1.0        # embargo before each test block
+  min_train_events: 150    # refuse to enable the gate below this (honesty guard)
+  threshold_min_accept: 0.25  # EV threshold search keeps >= this fraction of trades
+  regimes: 3               # GMM components (calm / normal / volatile)
+  size_by_edge: true       # scale quantity 0.5x-1.0x by calibrated edge
+  # -- autonomous daily loop (`python main.py auto`) --
+  auto_backtest_days: 30   # incremental event-mining window per auto cycle
+  retrain_min_new_events: 25  # retrain when this many new events accumulated
+  retrain_max_age_days: 7  # ... or when the artifact is older than this
+  on_drift: halt           # halt | warn — action when live PSI >= 0.25
+
+backtest:
+  days_back: 365           # trigger-TF history replayed for event mining
+
+# ---------------- Options-implied probabilities ----------------
+# Uses Dhan Option Chain API (IV + greeks). Enable only for F&O symbols /
+# indices; non-F&O symbols degrade gracefully to NaN features.
+options:
+  enabled: false
+  risk_free_rate: 0.065     # for N(d2) risk-neutral probability
+  min_p_target: 0.0         # hard gate: reject if P(spot>target) below this (0 = off)
+  # underlying_seg: NSE_EQ  # override auto-detection if needed
+
+# ---------------- Autonomous operation ----------------
+# `python main.py auto` daily after close: evaluate -> backtest -> retrain -> drift.
+# `python main.py trade` during market hours. KILL_SWITCH file halts everything.
+autonomy_notes: >
+  SEBI's Feb-2025 algo framework requires broker-registered strategy IDs and a
+  static IP for retail API algos — coordinate with Dhan before running live
+  unattended.
+
+# ---------------- Risk / execution ----------------
+risk:
+  capital_per_trade: 25000     # INR used to size quantity
+  max_open_positions: 3
+  product_type: INTRADAY       # INTRADAY | CNC
+  stop_below_level_pct: 0.50   # SL % below the broken resistance level
+  target_r_multiple: 2.0       # target = entry + R x (entry - SL)
+  min_reward_risk: 1.2         # skip trades whose (resistance-clipped) target pays < this x risk
+  auto_halt_trades: 10         # circuit breaker: rolling window of resolved trades
+  auto_halt_ev: -0.30          # halt if avg net R over that window drops below this
+
+# ---------------- Scan loop ----------------
+scan:
+  poll_minutes: 5              # 'trade' command rescans every N minutes in market hours
