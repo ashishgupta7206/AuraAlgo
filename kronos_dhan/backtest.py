@@ -32,7 +32,52 @@ from .levels import Level, cluster_levels, nearest_levels
 from .ml.features import MIN_BARS, FeatureContext, extract_features
 from .ml.labeling import triple_barrier_outcome
 
-EVENTS_FILE = CACHE_DIR / "events.parquet"
+BACKTEST_SCHEMA_VERSION = 2
+EVENTS_FILE = CACHE_DIR / "events_v2.parquet"
+
+
+def _bar_end(timestamp: pd.Timestamp, timeframe: str) -> pd.Timestamp:
+    """When a bar stamped by its start time actually becomes observable."""
+    timestamp = pd.Timestamp(timestamp)
+    if timeframe == "1d":
+        return timestamp.normalize() + pd.Timedelta(hours=15, minutes=30)
+    spec = TIMEFRAMES[timeframe]
+    minutes = int(spec["resample"] or spec["interval"])
+    return min(
+        timestamp + pd.Timedelta(minutes=minutes),
+        timestamp.normalize() + pd.Timedelta(hours=15, minutes=30),
+    )
+
+
+def _closed_slice(
+    frame: pd.DataFrame, timeframe: str, decision_time: pd.Timestamp
+) -> pd.DataFrame:
+    """Bars whose *end*, not start, is no later than the decision."""
+    if frame.empty:
+        return frame
+    if timeframe == "1d":
+        return frame[frame.index.normalize() < decision_time.normalize()]
+    spec = TIMEFRAMES[timeframe]
+    minutes = int(spec["resample"] or spec["interval"])
+    ends = frame.index + pd.Timedelta(minutes=minutes)
+    session_ends = frame.index.normalize() + pd.Timedelta(hours=15, minutes=30)
+    ends = pd.DatetimeIndex(
+        np.minimum(ends.to_numpy(dtype="datetime64[ns]"),
+                   session_ends.to_numpy(dtype="datetime64[ns]"))
+    )
+    return frame[ends <= decision_time]
+
+
+def _intraday_holding_bars(
+    frame: pd.DataFrame, event_pos: int, configured_max: int, product_type: str
+) -> int:
+    """Prevent an INTRADAY backtest position from crossing a session boundary."""
+    if str(product_type).upper() != "INTRADAY":
+        return configured_max
+    event_day = frame.index[event_pos].normalize()
+    future = frame.index[event_pos + 1 : event_pos + configured_max + 1]
+    same_session = int((future.normalize() == event_day).sum())
+    return min(configured_max, same_session)
 
 
 def _confirmed_pivots(df: pd.DataFrame, window: int) -> tuple[list[pd.Timestamp], list[float]]:
@@ -130,8 +175,11 @@ class BreakoutBacktester:
         ]
         for i in decision_pos:
             t = df.index[i]
-            slices = {tf: f[f.index <= t] for tf, f in frames.items() if tf != "1d"}
-            slices["1d"] = frames["1d"][frames["1d"].index.normalize() < t.normalize()]
+            decision_time = _bar_end(t, trigger_tf)
+            slices = {
+                tf: _closed_slice(f, tf, decision_time)
+                for tf, f in frames.items()
+            }
 
             forecasts = {}
             for tf in tfs:
@@ -152,9 +200,21 @@ class BreakoutBacktester:
             )
             if plan is None:
                 continue
-            entry, stop, target = plan
-            outcome = triple_barrier_outcome(df, i, entry, stop, target, max_bars,
-                                             self.cost_model, 1)
+            _, stop, _ = plan
+            if i + 1 >= len(df):
+                continue
+            entry = float(df["open"].iloc[i + 1])
+            if entry <= stop:
+                continue
+            target = entry + float(risk_cfg["target_r_multiple"]) * (entry - stop)
+            event_max_bars = _intraday_holding_bars(
+                df, i, max_bars, risk_cfg.get("product_type", "INTRADAY")
+            )
+            if event_max_bars < 1:
+                continue
+            outcome = triple_barrier_outcome(
+                df, i, entry, stop, target, event_max_bars, self.cost_model, 1
+            )
             if outcome is None:
                 continue
 
@@ -174,6 +234,9 @@ class BreakoutBacktester:
                 continue
             rows.append({
                 "symbol": symbol, "time": t,
+                "backtest_schema_version": BACKTEST_SCHEMA_VERSION,
+                "decision_time": decision_time,
+                "entry_time": df.index[i + 1],
                 "entry": round(entry, 2), "stop": round(stop, 2), "target": round(target, 2),
                 "level": float("nan"),
                 "label": outcome.label, "gross_r": outcome.gross_r, "net_r": outcome.net_r,
@@ -227,7 +290,8 @@ class BreakoutBacktester:
                 src = fetch_timeframe(self.client, sec_id, tf, seg, ins, days_back=days_back)
             times, prices = _confirmed_pivots(src, int(self.lvl["pivot_window"]))
             tf_min = TIMEFRAMES[tf]["resample"] or TIMEFRAMES[tf]["interval"] or 375
-            pivot_data[tf] = (times, prices, tf_min)
+            known_times = [_bar_end(timestamp, tf) for timestamp in times]
+            pivot_data[tf] = (known_times, prices, tf_min)
 
         # vectorized prefilters on the trigger TF
         vol_avg = df["volume"].shift(1).rolling(int(self.br["volume_avg_period"])).mean()
@@ -248,12 +312,15 @@ class BreakoutBacktester:
             if not (vol_ok[i] and rising[i]) or i - last_event_pos <= cooldown:
                 continue
             t = df.index[i]
+            decision_time = _bar_end(t, trigger_tf)
 
             # levels as of t (pivots confirmed before t, within lookback window)
             pivots: list[tuple[float, str]] = []
             for tf, (times, prices, tf_min) in pivot_data.items():
-                hi_pos = bisect.bisect_right(times, t)
-                cutoff = t - pd.Timedelta(minutes=lookback_bars * tf_min * 1.6)
+                hi_pos = bisect.bisect_right(times, decision_time)
+                cutoff = decision_time - pd.Timedelta(
+                    minutes=lookback_bars * tf_min * 1.6
+                )
                 lo_pos = bisect.bisect_left(times, cutoff)
                 pivots.extend((prices[k], tf) for k in range(lo_pos, hi_pos))
             levels = cluster_levels(
@@ -273,8 +340,10 @@ class BreakoutBacktester:
             if bo is None:
                 continue
 
-            entry = bo.close
             stop = bo.level.price * (1 - float(risk_cfg["stop_below_level_pct"]) / 100.0)
+            if i + 1 >= len(df):
+                continue
+            entry = float(df["open"].iloc[i + 1])
             if stop >= entry:
                 continue
             target = entry + float(risk_cfg["target_r_multiple"]) * (entry - stop)
@@ -285,8 +354,13 @@ class BreakoutBacktester:
             if (target - entry) / (entry - stop) < float(risk_cfg.get("min_reward_risk", 1.2)):
                 continue
 
+            event_max_bars = _intraday_holding_bars(
+                df, i, max_bars, risk_cfg.get("product_type", "INTRADAY")
+            )
+            if event_max_bars < 1:
+                continue
             outcome = triple_barrier_outcome(
-                df, i, entry, stop, target, max_bars, self.cost_model, qty_probe
+                df, i, entry, stop, target, event_max_bars, self.cost_model, qty_probe
             )
             if outcome is None:
                 continue  # unresolved (too close to end of data)
@@ -296,7 +370,7 @@ class BreakoutBacktester:
                 breakout=bo,
                 stop=stop,
                 target=target,
-                htf=df_1h[df_1h.index <= t] if len(df_1h) else None,
+                htf=_closed_slice(df_1h, "1h", decision_time) if len(df_1h) else None,
                 daily=df_1d[df_1d.index.normalize() < t.normalize()] if len(df_1d) else None,
                 kronos=self._kronos_features(df.iloc[: i + 1], t) if use_kronos else {},
             )
@@ -309,6 +383,9 @@ class BreakoutBacktester:
             rows.append({
                 "symbol": symbol,
                 "time": t,
+                "backtest_schema_version": BACKTEST_SCHEMA_VERSION,
+                "decision_time": decision_time,
+                "entry_time": df.index[i + 1],
                 "entry": round(entry, 2),
                 "stop": round(stop, 2),
                 "target": round(target, 2),

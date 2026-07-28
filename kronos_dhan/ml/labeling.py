@@ -24,7 +24,7 @@ class BarrierOutcome:
     gross_r: float        # R-multiple before costs
     net_r: float          # R-multiple after costs
     bars_held: int
-    exit_reason: str      # target | stop | time
+    exit_reason: str      # target | stop | stop_gap | time
     exit_time: pd.Timestamp
     exit_price: float
 
@@ -49,8 +49,14 @@ def triple_barrier_outcome(
 
     exit_price, exit_reason, exit_pos = None, None, None
     for j in range(event_pos + 1, last_pos + 1):
+        op = float(df["open"].iloc[j])
         lo = float(df["low"].iloc[j])
         hi = float(df["high"].iloc[j])
+        # A stop cannot fill at the stale stop price after a gap through it.
+        # Use the next executable bar open for adverse gaps.
+        if op <= stop:
+            exit_price, exit_reason, exit_pos = op, "stop_gap", j
+            break
         if lo <= stop:                       # loss first when ambiguous
             exit_price, exit_reason, exit_pos = stop, "stop", j
             break

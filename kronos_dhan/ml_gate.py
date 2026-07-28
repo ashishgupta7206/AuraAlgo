@@ -8,6 +8,7 @@ the pure Kronos+breakout strategy.
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -53,28 +54,74 @@ class MLGate:
     def __init__(self, cfg: dict):
         self.cfg = cfg["ml"]
         self.enabled = bool(self.cfg.get("enabled", True))
+        self.fail_closed = bool(self.cfg.get("fail_closed", True))
+        self.ready = False
+        self.block_reason = ""
         self.meta = None
         self.regime_model: RegimeModel | None = None
         if not self.enabled:
             return
         loaded = load_latest()
         if loaded is None:
-            print("ML gate: no trained artifact found -> passing all signals through "
-                  "(run `python main.py backtest` then `python main.py train`).")
-            self.enabled = False
+            self.block_reason = (
+                "no trained artifact (run `python main.py backtest` then "
+                "`python main.py train`)"
+            )
+            print(f"ML gate BLOCKED: {self.block_reason}.")
             return
         self.meta, self.regime_model, meta_info = loaded
-        n_train = self.meta.metrics.get("n_events", 0)
+        metrics = {**(self.meta.metrics or {}), **(meta_info or {})}
+        n_train = int(metrics.get("n_events", 0) or 0)
         min_needed = int(self.cfg.get("min_train_events", 150))
+        reasons = []
         if n_train < min_needed:
-            print(f"ML gate: artifact trained on only {n_train} events "
-                  f"(< {min_needed}) -> gate DISABLED (honesty guard).")
-            self.enabled = False
+            reasons.append(f"only {n_train} events (< {min_needed})")
+        auc = float(metrics.get("auc_oof", float("nan")))
+        min_auc = float(self.cfg.get("min_oof_auc", 0.52))
+        if not math.isfinite(auc) or auc < min_auc:
+            reasons.append(f"OOF AUC {auc:.3f} < {min_auc:.3f}")
+        avg_net_r = float(metrics.get("gated_avg_net_r", float("nan")))
+        min_net_r = float(self.cfg.get("min_oof_avg_net_r", 0.0))
+        if not math.isfinite(avg_net_r) or avg_net_r <= min_net_r:
+            reasons.append(f"OOF gated EV {avg_net_r:+.3f}R <= {min_net_r:+.3f}R")
+        gated_n = int(metrics.get("gated_n", 0) or 0)
+        min_gated_n = int(self.cfg.get("min_oof_gated_trades", 30))
+        if gated_n < min_gated_n:
+            reasons.append(f"only {gated_n} gated OOF trades (< {min_gated_n})")
+        schema_version = int(metrics.get("backtest_schema_version", 0) or 0)
+        min_schema = int(self.cfg.get("min_backtest_schema_version", 2))
+        if schema_version < min_schema:
+            reasons.append(
+                f"backtest schema v{schema_version} < required v{min_schema}"
+            )
+        if reasons:
+            self.block_reason = "; ".join(reasons)
+            print(f"ML gate BLOCKED: {self.block_reason}.")
+            return
+        self.ready = True
 
     # ------------------------------------------------------------------
     def evaluate(self, ctx: FeatureContext) -> GateResult:
-        if not self.enabled or self.meta is None:
+        if not self.enabled:
             return GateResult(None, None, True, None, 1.0, "gate off")
+        if not self.ready or self.meta is None:
+            if self.fail_closed:
+                return GateResult(
+                    None,
+                    None,
+                    False,
+                    None,
+                    0.0,
+                    f"ML safety gate unavailable: {self.block_reason}",
+                )
+            return GateResult(
+                None,
+                None,
+                True,
+                None,
+                1.0,
+                f"gate bypassed: {self.block_reason}",
+            )
 
         feats = extract_features(ctx)
         regime_name = None

@@ -23,10 +23,11 @@ kronos:
   tokenizer: NeoQuasar/Kronos-Tokenizer-base
   device: auto                           # auto | cpu | cuda:0
   max_context: 512
-  context: 400                           # historical bars fed to the model per timeframe
+  context: 512                           # use the model's complete supported context
   temperature: 1.0
   top_p: 0.9
   sample_count: 3                        # forecast paths averaged per prediction
+  random_seed: 20260728                  # reproducible stochastic research paths
 
 # Timeframes that must agree. pred_len = candles Kronos predicts ahead.
 # min_edge_pct = minimum expected up-move (%) for the timeframe to vote bullish.
@@ -49,13 +50,35 @@ signals:
 #            (Research: Kronos forecasts monetize as RANKING signals across
 #            names, arXiv:2508.02739; single-name raw timing is weak, 2605.17724)
 strategy:
-  mode: breakout
+  # research fails closed: no equity scan/trade loop until a challenger passes.
+  mode: research
+  candidates: [breakout, trend, cross_sectional_momentum, mean_reversion, kronos]
   min_score: 0.30          # composite (vol-units) needed to trade
   min_consensus: 0.70      # fraction of timeframes agreeing on direction
   top_k: 2                 # kronos mode: only the k best-scored symbols per scan trade
   atr_stop_mult: 1.5       # stop = entry - k x ATR14 (trigger TF)
   backtest_timeframes: [15m, 1h, 1d]   # TFs forecast per decision in kronos-mode backtest
   # tf_weights: {5m: 0.5, 15m: 0.75, 30m: 1.0, 1h: 1.25, 2h: 1.25, 3h: 1.5, 1d: 2.0}
+  selection:
+    # A challenger is not promoted merely because it is the least bad.
+    min_oos_trades: 100
+    min_test_folds: 5
+    min_positive_test_fold_fraction: 0.70
+    min_mean_net_r: 0.05
+    min_hac_t_stat: 2.0
+    min_profit_factor: 1.10
+    weekly_block_bootstrap_lcb95: 0.0
+    max_drawdown_r: 12.0
+    cost_stress_multiplier: 1.5
+    min_challenger_improvement_r: 0.05
+    min_forward_shadow_trades: 100
+    min_forward_calendar_weeks: 26
+  stop_terms:
+    # Once promoted to paper, halt rather than retune after these failures.
+    rolling_trades: 30
+    rolling_mean_net_r_floor: -0.15
+    rolling_drawdown_r_limit: 8.0
+    stale_data_or_reconciliation_breaks_allowed: 0
 
 # ---------------- Support / Resistance ----------------
 levels:
@@ -91,11 +114,16 @@ costs:
 ml:
   enabled: true            # gate live signals with the trained model (if artifact exists)
   backend: auto            # auto | lightgbm | histgb
-  max_holding_bars: 75     # triple-barrier time barrier (75 x 15m = 3 sessions)
+  max_holding_bars: 25     # hard cap; INTRADAY backtests also stop at session end
   cooldown_bars: 10        # min bars between backtest events per symbol
   cv_splits: 5             # purged walk-forward folds
   embargo_days: 1.0        # embargo before each test block
   min_train_events: 150    # refuse to enable the gate below this (honesty guard)
+  fail_closed: true        # enabled but missing/bad/erroring => reject the signal
+  min_oof_auc: 0.52        # random or negatively predictive artifacts cannot deploy
+  min_oof_avg_net_r: 0.0   # gated OOF strategy must be profitable after costs
+  min_oof_gated_trades: 30
+  min_backtest_schema_version: 2
   threshold_min_accept: 0.25  # EV threshold search keeps >= this fraction of trades
   regimes: 3               # GMM components (calm / normal / volatile)
   size_by_edge: true       # scale quantity 0.5x-1.0x by calibrated edge
@@ -116,6 +144,84 @@ options:
   risk_free_rate: 0.065     # for N(d2) risk-neutral probability
   min_p_target: 0.0         # hard gate: reject if P(spot>target) below this (0 = off)
   # underlying_seg: NSE_EQ  # override auto-detection if needed
+
+# ---------------- Defined-risk options research ----------------
+# This is a live-Dhan-data SHADOW engine. It records chain snapshots and paper
+# plans, but deliberately has no route to an order endpoint.
+option_engine:
+  mode: shadow
+  strategy_id: kronos_expiry_debit_v0_unvalidated
+  underlying: NIFTY
+  underlying_security_id: 13
+  underlying_segment: IDX_I
+  kronos_timeframes: [1d]  # expiry-matched terminal horizon; intraday TFs are not mixed
+  kronos_scenario_paths: 1  # >=2 retains paths; slower and uncalibrated
+  exit_before_expiry_sessions: 1
+  min_abs_kronos_score: 0.20
+  min_consensus: 1.0
+  min_dte_calendar: 2
+  max_dte_calendar: 14
+  lots: 1
+  risk_budget_rupees: 10000
+  max_quote_spread_pct: 12.0
+  max_chain_latency_seconds: 10.0
+  max_quote_latency_seconds: 5.0
+  max_chain_age_seconds: 15.0  # end-to-end: chain request through quote receipt
+  max_last_trade_age_seconds: 300
+  max_chain_spot_gap_pct: 0.20
+  max_forecast_reference_gap_pct: 3.0
+  decision_time: "10:15"
+  decision_window_minutes: 15
+  scan_retry_seconds: 60
+  max_unresolved_plans: 1
+  planned_exit_mark_time: "15:15"
+  final_mark_time: "15:25"
+  final_failure_time: "15:28"
+  min_volume: 1000
+  min_oi: 5000
+  min_reward_risk: 0.35
+
+# ---------------- Intraday F&O mover option-buyer research ----------------
+# Research/shadow only.  The implementation contains no order endpoint.
+option_mover:
+  mode: research
+  option_side: long_only
+  watchlist_times: ["09:45", "10:45", "11:45", "12:45", "13:45"]
+  movers_each_side: 5
+  earliest_entry: "09:45"
+  signal_timeframe_minutes: 5
+  tactical_timeframe_minutes: 1
+  kronos_context_bars: 512
+  kronos_paths: 10
+  kronos_5m_horizons: [3, 12, 75]
+  kronos_1m_horizons: [5, 15, 30]
+  min_dte_calendar: 7
+  max_dte_calendar: 35
+  strike_offset_itm: 1
+  min_volume: 1000
+  min_oi: 5000
+  max_live_spread_pct: 5.0
+  initial_premium_stop_pct: 30.0
+  max_initial_risk_rupees: 10000
+  max_simultaneous_open_risk_rupees: 50000
+  max_holding_sessions: 2
+  forced_exit_time: "15:15"
+  minimum_probabilities: {"1": 0.62, "2": 0.48, "3": 0.40, "4": 0.35}
+  minimum_conservative_ev_r: 0.10
+  cost_stress_multiplier: 1.5
+  promotion:
+    minimum_development_events: 1000
+    minimum_accepted_oos: 100
+    minimum_outer_folds: 5
+    positive_fold_fraction: 0.70
+    minimum_profit_factor: 1.10
+    minimum_hac_t_stat: 2.0
+    maximum_drawdown_r: 12.0
+    maximum_ece: 0.05
+    calibration_slope_min: 0.80
+    calibration_slope_max: 1.20
+    require_positive_weekly_bootstrap_lcb: true
+    require_positive_2x_cost_result: true
 
 # ---------------- Autonomous operation ----------------
 # `python main.py auto` daily after close: evaluate -> backtest -> retrain -> drift.

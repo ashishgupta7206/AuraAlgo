@@ -116,12 +116,14 @@ def make_symbol(seed: int, days: int = 250) -> pd.DataFrame:
             highs[i] = c * 1.001; lows[i] = o * 0.999; vols[i] = 1000 * vol_mult
             price = c; i += 1
             # PLANTED EDGE: success more likely with big volume + up drift
-            p_win = 0.22 + 0.28 * (vol_mult > 2.4) + 0.25 * (drift_regime > 0.02)
+            # Make the planted relationship strong enough to remain learnable
+            # after realistic next-bar entry and the INTRADAY session cap.
+            p_win = 0.10 + 0.55 * (vol_mult > 2.4) + 0.30 * (drift_regime > 0.02)
             success = r.random() < p_win
-            n_fut = int(r.integers(15, 30))
+            n_fut = int(r.integers(8, 15))
             risk = c - level * 0.995
             for j in range(min(n_fut, n - i)):
-                step = (risk * 0.35 if success else -risk * 0.28) + r.normal(0, price * 0.0012)
+                step = (risk * 0.55 if success else -risk * 0.45) + r.normal(0, price * 0.0008)
                 o = price; c2 = price + step
                 closes[i] = c2; opens[i] = o
                 highs[i] = max(o, c2) + abs(r.normal(0, price * 0.001))

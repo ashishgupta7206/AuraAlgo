@@ -8,12 +8,18 @@ Commands:
     python main.py backtest [--days 365] [--use-kronos]   mine historical breakout events
     python main.py train                   train meta-model + regimes on mined events
     python main.py report                  show the latest training report
+    python main.py options-scan            one live-data, no-order shadow decision
+    python main.py options-mark            mark open paper spreads at executable quotes
+    python main.py options-report          recent recorded option shadow decisions
+    python main.py option-mover-backtest   historical long-option research
+    python main.py option-mover-train      nested chronological probability training
 """
 
 from __future__ import annotations
 
 import argparse
 import time
+from typing import TYPE_CHECKING
 
 from kronos_dhan.config import load_config
 from kronos_dhan.data import fetch_all_timeframes, fetch_timeframe, is_market_open
@@ -22,7 +28,28 @@ from kronos_dhan.instruments import resolve_symbols
 from kronos_dhan.kronos_model import KronosForecaster
 from kronos_dhan.levels import build_levels, nearest_levels
 from kronos_dhan.signals import evaluate_symbol
-from kronos_dhan.trader import Trader
+
+if TYPE_CHECKING:
+    from kronos_dhan.trader import Trader
+
+VALID_STRATEGY_MODES = frozenset({"research", "breakout", "kronos"})
+
+
+def strategy_mode(cfg: dict) -> str:
+    mode = str((cfg.get("strategy") or {}).get("mode", "research")).strip().lower()
+    if mode not in VALID_STRATEGY_MODES:
+        raise ValueError(
+            f"unknown strategy.mode {mode!r}; expected one of "
+            f"{sorted(VALID_STRATEGY_MODES)}"
+        )
+    return mode
+
+
+def _research_only_notice() -> None:
+    print(
+        "Strategy mode is RESEARCH: equity scanning/trading is disabled until "
+        "a locked out-of-sample challenger passes every promotion term."
+    )
 
 
 def make_context(cfg):
@@ -35,7 +62,10 @@ def make_context(cfg):
 def run_scan(cfg, client, forecaster, sec_ids, trader: Trader | None = None, gate=None):
     from kronos_dhan.signals import evaluate_symbol_kronos
 
-    mode = (cfg.get("strategy") or {}).get("mode", "breakout")
+    mode = strategy_mode(cfg)
+    if mode == "research":
+        _research_only_notice()
+        return []
     print(f"\n=== Scan @ {time.strftime('%Y-%m-%d %H:%M:%S')} | strategy={mode} | "
           f"mode={'LIVE' if trader and trader.live else 'PAPER'} ===")
     signals = []
@@ -84,7 +114,11 @@ def run_scan(cfg, client, forecaster, sec_ids, trader: Trader | None = None, gat
 
 
 def cmd_scan(cfg):
+    if strategy_mode(cfg) == "research":
+        _research_only_notice()
+        return
     from kronos_dhan.ml_gate import MLGate
+    from kronos_dhan.trader import Trader
 
     client, forecaster, sec_ids = make_context(cfg)
     trader = Trader(cfg, client)
@@ -93,7 +127,11 @@ def cmd_scan(cfg):
 
 
 def cmd_trade(cfg):
+    if strategy_mode(cfg) == "research":
+        _research_only_notice()
+        return
     from kronos_dhan.ml_gate import MLGate
+    from kronos_dhan.trader import Trader
 
     client, forecaster, sec_ids = make_context(cfg)
     trader = Trader(cfg, client)
@@ -111,7 +149,12 @@ def cmd_trade(cfg):
 def cmd_backtest(cfg, days: int | None, use_kronos: bool, mode: str | None):
     from kronos_dhan.backtest import BreakoutBacktester
 
-    mode = mode or (cfg.get("strategy") or {}).get("mode", "breakout")
+    mode = mode or strategy_mode(cfg)
+    if mode == "research":
+        raise SystemExit(
+            "strategy.mode is research; choose an explicit challenger with "
+            "--mode breakout or --mode kronos"
+        )
     client = DhanClient(cfg["dhan_client_id"], cfg["dhan_access_token"])
     sec_ids = resolve_symbols(cfg["symbols"])
     forecaster = KronosForecaster(cfg["kronos"]) if (use_kronos or mode == "kronos") else None
@@ -201,6 +244,11 @@ def cmd_auto(cfg):
     """Daily self-improvement loop (schedule after market close):
     evaluate trades -> auto-halt check -> incremental backtest -> retrain if due
     -> drift check. The model literally grows with every day of new data."""
+    if strategy_mode(cfg) == "research":
+        _research_only_notice()
+        print("AUTO cycle skipped; no promoted strategy is authorized.")
+        return
+
     import json as _json
     from datetime import datetime, timedelta
 
@@ -288,11 +336,137 @@ def cmd_levels(cfg, symbol: str):
         print(f"  [{side}] {lv.price:10.2f}  touches={lv.touches:<3} tf={','.join(sorted(lv.timeframes))}{marker}")
 
 
+def cmd_options_scan(cfg):
+    """Live market data + Kronos + executable quotes; never sends an order."""
+    from kronos_dhan.option_shadow import run_shadow_scan
+
+    client = DhanClient(cfg["dhan_client_id"], cfg["dhan_access_token"])
+    print("=== NIFTY OPTIONS SHADOW SCAN (NO ORDER ROUTE) ===")
+    result = run_shadow_scan(cfg, client)
+    signal = result.get("signal")
+    if signal:
+        print(
+            f"Kronos: {signal.direction.upper()} score={signal.score:+.3f} "
+            f"consensus={signal.consensus:.0%} "
+            f"terminal move={signal.expected_move_pct:+.3f}% "
+            f"from {signal.reference_price:.2f} to "
+            f"{signal.forecast_terminal_spot:.2f} "
+            f"by {signal.forecast_end_date}"
+        )
+        for tf, detail in signal.timeframe_details.items():
+            print(
+                f"  {tf}: terminal={detail['terminal_move_pct']:+.3f}% "
+                f"predRV={detail['predicted_rv_pct']:.3f}% "
+                f"range={detail['predicted_range_pct']:.3f}% "
+                f"score={detail['normalized_score']:+.3f}"
+            )
+    plan = result.get("plan")
+    if plan:
+        print(
+            f"Structure: {plan.strategy} {plan.expiry} | "
+            f"BUY {plan.long_quote.contract.strike:g} "
+            f"@ ask {plan.long_quote.ask:.2f}, "
+            f"SELL {plan.short_quote.contract.strike:g} "
+            f"@ bid {plan.short_quote.bid:.2f}"
+        )
+        print(
+            f"qty={plan.quantity} debit={plan.entry_debit:.2f} "
+            f"estimated max loss=Rs {plan.max_loss:.2f} "
+            f"max profit=Rs {plan.max_profit:.2f}"
+        )
+    print(
+        f"Decision: {result['status']} | {result['reason']}"
+        + (f" | journal id={result['id']}" if result.get("id") else "")
+    )
+
+
+def cmd_options_report():
+    import json as _json
+
+    from kronos_dhan.option_shadow import ShadowJournal
+
+    journal = ShadowJournal()
+    attempts = journal.recent_attempts(20)
+    if attempts:
+        print("=== RECENT OPTION SHADOW ATTEMPTS ===")
+        for attempt in attempts:
+            print(
+                f"attempt #{attempt['id']} {attempt['attempted_at']} "
+                f"{attempt['status']} | {attempt['reason']}"
+            )
+    rows = journal.recent(20)
+    if not rows:
+        if not attempts:
+            print("No option shadow attempts or decisions recorded yet.")
+        return
+    print("\n=== RECENT OPTION SHADOW DECISIONS ===")
+    for row in rows:
+        signal = _json.loads(row["signal_json"]) if row.get("signal_json") else {}
+        score = signal.get("score")
+        score_text = f"{score:+.3f}" if score is not None else "n/a"
+        print(
+            f"#{row['id']} {row['decided_at']} {row['underlying']} "
+            f"{row['expiry']} spot={row['spot']:.2f} {row['status']} "
+            f"score={score_text} | {row['reason']}"
+        )
+    marks = journal.recent_marks(20)
+    if marks:
+        print("\n=== RECENT OPTION SHADOW MARKS ===")
+        for mark in marks:
+            net = mark.get("net_pnl")
+            net_text = f"Rs {net:+.2f}" if net is not None else "n/a"
+            net_r = mark.get("net_r")
+            r_text = f"{net_r:+.3f}R" if net_r is not None else "n/a"
+            print(
+                f"mark #{mark['id']} decision #{mark['decision_id']} "
+                f"{mark['observed_at']} {mark['status']} "
+                f"{net_text} {r_text} | {mark['reason']}"
+            )
+
+
+def cmd_options_mark(cfg):
+    """Mark unresolved paper plans; never sends an order."""
+    from kronos_dhan.option_shadow import mark_shadow_plans
+
+    client = DhanClient(cfg["dhan_client_id"], cfg["dhan_access_token"])
+    print("=== NIFTY OPTIONS SHADOW MARK (NO ORDER ROUTE) ===")
+    results = mark_shadow_plans(cfg, client)
+    if not results:
+        print("No unresolved shadow plans.")
+        return
+    for result in results:
+        net = result.get("net_pnl")
+        net_text = f" net=Rs {net:+.2f}" if net is not None else ""
+        net_r = result.get("net_r")
+        r_text = f" ({net_r:+.3f}R)" if net_r is not None else ""
+        print(
+            f"decision #{result.get('decision_id', 'n/a')}: "
+            f"{result['status']}{net_text}{r_text}"
+            + (f" | {result['reason']}" if result.get("reason") else "")
+        )
+
+
+def cmd_option_mover_backtest(days: int | None, use_kronos: bool):
+    from experiments.option_mover_backtest import run
+
+    print("=== F&O MOVER OPTION-BUYER BACKTEST (RESEARCH ONLY; NO ORDERS) ===")
+    run(days or 30, None, False, use_kronos=use_kronos)
+
+
+def cmd_option_mover_train():
+    from experiments.train_option_mover import run
+
+    print("=== F&O MOVER NESTED TRAINING (RESEARCH ONLY) ===")
+    run()
+
+
 def main():
     p = argparse.ArgumentParser(description="Kronos x Dhan multi-timeframe breakout trader")
     p.add_argument("command",
                    choices=["scan", "trade", "forecast", "levels", "backtest", "train",
-                            "report", "health", "auto"])
+                            "report", "health", "auto", "options-scan",
+                            "options-mark", "options-report",
+                            "option-mover-backtest", "option-mover-train"])
     p.add_argument("symbol", nargs="?", help="symbol for forecast/levels")
     p.add_argument("timeframe", nargs="?", default="1h", help="timeframe for forecast (default 1h)")
     p.add_argument("--config", default=None, help="path to config.yaml")
@@ -327,6 +501,16 @@ def main():
         cmd_health(cfg)
     elif args.command == "auto":
         cmd_auto(cfg)
+    elif args.command == "options-scan":
+        cmd_options_scan(cfg)
+    elif args.command == "options-mark":
+        cmd_options_mark(cfg)
+    elif args.command == "options-report":
+        cmd_options_report()
+    elif args.command == "option-mover-backtest":
+        cmd_option_mover_backtest(args.days, args.use_kronos)
+    elif args.command == "option-mover-train":
+        cmd_option_mover_train()
 
 
 if __name__ == "__main__":

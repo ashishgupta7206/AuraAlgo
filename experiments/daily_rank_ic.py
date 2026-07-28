@@ -39,14 +39,14 @@ UNIVERSE = [
     "ULTRACEMCO", "NTPC", "POWERGRID", "ONGC", "COALINDIA", "WIPRO",
     "HCLTECH", "TECHM",
 ]
-CONTEXT = 250          # daily bars fed to Kronos
+CONTEXT = 200          # daily bars fed to Kronos
 PRED_LEN = 5           # forecast horizon (1 trading week)
 STEP = 5               # decision every 5 trading days
 # Realized-return horizons measured from the SAME weekly forecast. With a small
 # IC, costs are the binding constraint — longer holds amortize the ~0.30% CNC
 # round trip, so we ask which holding period (if any) makes the edge pay.
-HORIZONS = [5, 10, 20]
-YEARS_BACK = 900       # calendar days of daily data
+HORIZONS = [5, 10, 20, 40, 60]
+YEARS_BACK = 1800       # calendar days of daily data
 CNC_ROUND_TRIP_PCT = 0.30  # STT 0.1% x2 + stamp + txn + slippage (delivery)
 TOP_K = 5
 

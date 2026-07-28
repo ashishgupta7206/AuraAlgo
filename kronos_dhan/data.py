@@ -24,6 +24,7 @@ CLOSE_MIN = 15 * 60 + 30
 
 # name -> (source interval fetched from Dhan, resample target minutes, calendar days back)
 TIMEFRAMES: dict[str, dict] = {
+    "1m":  {"interval": 1,  "resample": None, "days_back": 10},
     "5m":  {"interval": 5,  "resample": None, "days_back": 20},
     "15m": {"interval": 15, "resample": None, "days_back": 45},
     "30m": {"interval": 15, "resample": 30,   "days_back": 75},
@@ -67,7 +68,10 @@ def drop_partial_last_bar(df: pd.DataFrame, tf_name: str) -> pd.DataFrame:
     now = now_ist()
     last_start = df.index[-1].to_pydatetime()
     if tf_name == "1d":
-        if last_start.date() == now.date() and now.time() < MARKET_CLOSE and is_market_open(now):
+        # A today-dated daily bar cannot be complete before the closing bell,
+        # including on reviewed special sessions that fall on a weekend.  Do
+        # not rely on the legacy weekday-only market-open helper here.
+        if last_start.date() == now.date() and now.time() < MARKET_CLOSE:
             return df.iloc[:-1]
         return df
     minutes = _tf_minutes(tf_name)

@@ -1,5 +1,10 @@
 # Kronos × Dhan — Multi-Timeframe Breakout Trader (NSE)
 
+> **New here? Start with the learning docs:**
+> **[docs/FUNCTIONAL_GUIDE.md](docs/FUNCTIONAL_GUIDE.md)** — what the system does, in trading terms (no code, no maths).
+> **[docs/TECHNICAL_GUIDE.md](docs/TECHNICAL_GUIDE.md)** — how it works, from zero AI/ML background; every term defined.
+> Then [LEARNINGS.md](LEARNINGS.md) for what the real-data tests have actually shown.
+
 Uses the [Kronos](https://github.com/shiyu-coder/Kronos) financial foundation model to
 predict the next candles on **7 timeframes** (5m, 15m, 30m, 1h, 2h, 3h, 1d) for NSE
 stocks via [DhanHQ v2 APIs](https://dhanhq.co/docs/v2/), and generates a BUY signal
@@ -11,8 +16,10 @@ only when:
    closes above a clustered pivot resistance level **with volume ≥ 1.5× average**, and
 3. Kronos' trigger-TF forecast stays above the broken level (no fake-breakout dip).
 
-Trades are **paper by default**. Live mode places a Dhan Super Order
-(entry + target + stop-loss in one order).
+The repository now starts in **research-only mode**. Equity scan, trade, and auto
+commands are inert until a strategy passes the locked promotion terms. `mode: paper`
+is still a second independent safety gate; changing it does not bypass the strategy
+gate.
 
 ## How it works
 
@@ -65,14 +72,18 @@ python main.py scan                    # one full scan of config.yaml symbols
 python main.py trade                   # loop every poll_minutes during market hours
 ```
 
-## Going live (only after paper testing)
+## Going live (disabled until a strategy is promoted)
 
-1. In `config.yaml`: `mode: live`
-2. In `.env`: `DHAN_LIVE_CONFIRM=YES`
+Do not enable live execution merely by changing credentials or configuration.
+Promotion requires the historical, cost-stress, and forward-shadow terms under
+`strategy.selection` in `config.yaml`; broker reconciliation must also be complete.
 
-Both are required; otherwise everything stays on paper. Live entries are LIMIT Super
-Orders with target + SL legs. If the Super Order API rejects, a plain LIMIT order is
-tried and you must set the SL manually (the log warns you).
+If those requirements are eventually met, both `mode: live` in `config.yaml` and
+`DHAN_LIVE_CONFIRM=YES` in `.env` are required. Live equity entries use LIMIT
+Super Orders with target + SL legs. A rejected protected order now fails closed: the
+system does **not** replace it with a naked order. Broker acknowledgement is not the
+same as a fill; keep live mode disabled until order/trade/position reconciliation is
+implemented and tested against partial fills.
 
 ## Tuning (config.yaml)
 
@@ -92,13 +103,14 @@ tried and you must set the SL manually (the log warns you).
 
 | mode | trigger | research basis |
 |---|---|---|
-| `breakout` (default) | S/R breakout + volume, Kronos confirms on all 7 TFs | structure+cost filters around a weak-IC forecaster |
+| `research` (default) | no scan or order route | fail-closed state while challengers are tested |
+| `breakout` | S/R breakout + volume, Kronos confirms on all 7 TFs | rejected challenger; retained only for explicit research |
 | `kronos` | **Kronos-primary**: vol-normalized multi-TF composite score + cross-sectional **top-k ranking**; ATR stop; no breakout needed | the Kronos paper itself monetizes forecasts as *ranking* signals (RankIC), not single-name timing — which tested as no-edge at retail scale (arXiv:2605.17724) |
 
 Per timeframe the composite uses `exp_move / (ATR% × √pred_len)` — the forecast in
 volatility units — weighted toward higher TFs, plus a direction-consensus check.
 In `kronos` mode only the `top_k` best-scored watchlist names trade per scan.
-Backtest each mode on your data and keep the one with the better report:
+Research mode requires an explicit candidate for backtests:
 
 ```powershell
 python main.py backtest --mode breakout --days 365
@@ -113,9 +125,19 @@ has any edge *before* strategy logic is layered on:
 
 ```powershell
 .venv\Scripts\python -u experiments\daily_rank_ic.py   # Kronos daily RankIC across a 30-name universe
+.venv\Scripts\python -u experiments\fno_universe_strategy_study.py
+.venv\Scripts\python -u experiments\options_walkforward.py
+.venv\Scripts\python -u experiments\options_nested_walkforward.py
+.venv\Scripts\python -u experiments\evaluate_kronos_index_calibration.py --paths 2
+.venv\Scripts\python -u experiments\options_kronos_long_premium.py --paths 2
 ```
 
-Results and findings are recorded in [LEARNINGS.md](LEARNINGS.md).
+The exact mover study uses official daily NSE F&O membership: 285 historical
+symbols over 877 complete sessions, plus NIFTY and BANKNIFTY, without applying
+today's membership to old dates. It uses causal returns and matched controls,
+fixed-strike option reconstruction, point-in-time lot sizes, cost stress, HAC
+statistics, weekly block bootstrap, and nested walk-forward selection. See
+[STRATEGY_RESEARCH.md](STRATEGY_RESEARCH.md) and [OPTIONS_RESEARCH.md](OPTIONS_RESEARCH.md).
 
 ## Machine learning layer (backtest → learn → gate)
 
@@ -130,8 +152,9 @@ python main.py scan                  # scans are now ML-gated automatically
 
 - **Meta-labeling**: the model never predicts direction — it predicts P(this breakout
   signal makes money net of costs) and gates/sizes trades accordingly.
-- **Honesty guards**: gate auto-disables under `ml.min_train_events`; report flags
-  low-n cells, prints binomial p-values, per-year stability, fold-importance stability.
+- **Honesty guards**: when ML is enabled, missing, stale-schema, negatively
+  predictive, or net-unprofitable artifacts reject signals rather than bypassing the
+  gate. Reports flag low-n cells and show per-year/fold stability.
 - The report answers your two questions directly: *which stocks it works on*
   (per-symbol OOS table) and *what data it works with* (regime/time-of-day/feature
   importance tables).
@@ -164,6 +187,63 @@ whose target the options market prices as unreachable. Non-F&O symbols degrade
 gracefully (NaN features). See [ROADMAP.md](ROADMAP.md) for trading options
 directly (bull call spreads on signals).
 
+## Defined-risk options shadow engine
+
+`options-scan` uses live Dhan data and Kronos on the NIFTY underlying during one
+frozen daily decision window. It selects an expiry away from 0DTE, validates
+actual option security IDs/lot/tick metadata, refreshes both legs through Dhan's
+full-depth quote endpoint, rejects stale trades, and records a debit-spread
+*paper plan* in SQLite:
+
+```powershell
+python main.py options-scan
+python main.py options-mark
+python main.py options-report
+python experiments/options_shadow_session.py
+```
+
+There is intentionally no option-order route. The journal stores every scheduled
+attempt, the exact config/model/cost revision, a maximum of one unresolved plan,
+periodic executable bid/ask marks, and a conservative maximum-loss outcome if a
+planned exit is missed.
+
+Historical tests reconstruct fixed strikes across Dhan's `ATM +/- 10` rolling
+series, use causal morning features, enter and exit at reproducible next-bar
+opens, retain missing outcomes as maximum losses, and apply fee, cost-multiple,
+adverse-tick, and calendar-week block-bootstrap stress. The corrected 2026
+screen found **no eligible strategy** among directional debit/credit spreads,
+straddles, and iron condors. The daily expiry-horizon Kronos shadow hypothesis
+is a different rule and receives no validation credit from that historical
+screen; it must earn its own locked forward sample. See
+[OPTIONS_RESEARCH.md](OPTIONS_RESEARCH.md) for the corrected evidence, nested
+walk-forward result, downloaded research, and promotion gates.
+
+## Intraday F&O mover option-buyer research
+
+The separate `option_mover` engine accumulates the top/bottom five point-in-time
+F&O stock movers at 09:45 and hourly checkpoints, detects completed-candle
+higher-low/lower-high, opening-retest, VWAP, and exhaustion setups, and
+historically follows one fixed one-step-ITM long call or put. It never sells an
+option to open and has no order route.
+
+```powershell
+python main.py option-mover-backtest --days 30
+python main.py option-mover-backtest --days 30 --use-kronos
+python main.py option-mover-train
+```
+
+The full underlying screen contains 79,389 genuine setup events plus matched
+time and direction controls across all 285 historical symbols. No setup family
+passed its locked development gate, so it was not allowed to trigger a massive
+stock-option download or train a target-specific probability model. A separate
+634-session NIFTY test of 12 pure option-buying rules also selected no rule in
+any walk-forward fold. The final 634-session Kronos screen produced 89 OOS
+long-option trades, but failed stability (4/10 positive stressed folds),
+significance (daily HAC t=0.737), and weekly lower-bound (-0.0473R) gates.
+Its locked verdict is `REJECT`. See
+[the live-readiness report](docs/OPTION_MOVER_LIVE_READINESS.md) and
+[the paper-to-rule matrix](papers/setups/SETUP_MATRIX.md).
+
 ## Warnings
 
 - **This is research/educational software, not financial advice.** Kronos is a
@@ -171,6 +251,8 @@ directly (bull call spreads on signals).
   size small, expect losing trades.
 - Requiring all 7 timeframes to agree makes signals **rare** — that is intentional.
   Loosen `min_agree` if you want more (lower-conviction) signals.
-- NSE holidays aren't modeled in future timestamps (harmless for forecasting).
+- The options shadow path uses a reviewed 2026 NSE F&O calendar, including the
+  February 1 special session, and fails closed for calendar years not yet
+  reviewed. Refresh the calendar from official NSE circulars before each year.
 - A full scan of 5 symbols × 7 timeframes takes a few minutes on CPU; keep
   `poll_minutes` ≥ 5.

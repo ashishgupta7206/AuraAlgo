@@ -16,4 +16,6 @@ output/
 KILL_SWITCH
 paper_trades.json
 orders_log.json
+paper_trades.json.lock
+orders_log.json.lock
 *.log

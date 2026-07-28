@@ -167,8 +167,8 @@ def evaluate_symbol_kronos(
         try:
             gr = gate.evaluate(ctx)
         except Exception as e:
-            print(f"    ML gate error ({e}) -> passing signal through ungated")
-            gr = None
+            report.note = f"ML safety gate error -> signal rejected: {e}"
+            return report
         if gr is not None:
             log_live_signal(symbol, gr)
             report.ml_p, report.ml_regime = gr.p_win, gr.regime
@@ -335,8 +335,8 @@ def evaluate_symbol(
         try:
             gr = gate.evaluate(ctx)
         except Exception as e:
-            print(f"    ML gate error ({e}) -> passing signal through ungated")
-            gr = None
+            report.note = f"ML safety gate error -> signal rejected: {e}"
+            return report
         if gr is not None:
             log_live_signal(symbol, gr)
             report.ml_p, report.ml_regime = gr.p_win, gr.regime

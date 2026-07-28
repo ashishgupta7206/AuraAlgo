@@ -11,7 +11,7 @@ from .meta_model import MetaModel
 from .regimes import REGIME_NAMES, RegimeModel
 from .reports import build_report
 
-EVENTS_FILE = CACHE_DIR / "events.parquet"
+EVENTS_FILE = CACHE_DIR / "events_v2.parquet"
 
 
 def load_events() -> pd.DataFrame:
@@ -114,6 +114,12 @@ def train(cfg: dict, client=None, sec_ids: dict[str, str] | None = None) -> None
     art_dir = save_artifact(meta, regime_model, report_md,
                             {"backend": meta.backend,
                              "symbols": sorted(events["symbol"].unique().tolist()),
+                             "backtest_schema_version": int(
+                                 events.get(
+                                     "backtest_schema_version",
+                                     pd.Series([0]),
+                                 ).min()
+                             ),
                              "trained_at": pd.Timestamp.now().isoformat()},
                             drift_monitor=DriftMonitor().fit(X))
     print(f"\nartifact saved -> {art_dir}")

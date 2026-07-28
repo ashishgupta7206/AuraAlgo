@@ -52,6 +52,41 @@ Everything this project has established so far, in one place. Companion docs:
    find retail edge. Widening to liquid mid-cap F&O names is a structural
    improvement regardless of strategy.
 
+## 3a. FINAL VERDICT on zero-shot Kronos (2026-07-28, definitive run)
+
+31 names × **193 weekly decisions × 5 years (2022-06 → 2026-04)**, horizons
+5/10/20/40/60 days, Newey-West corrected for overlapping windows:
+
+| hold | RankIC | t (NW) | long-top5 excess | t (NW) | net/yr after costs |
+|---|---|---|---|---|---|
+| 5d | +0.0215 | +1.42 | +0.160% | +1.29 | −7.0% |
+| 10d | +0.0175 | +1.02 | +0.336% | +1.97 | +0.9% |
+| 20d | +0.0242 | +1.12 | +0.408% | +1.51 | **+1.4%** |
+| 40d | +0.0198 | +0.58 | +0.343% | +0.73 | +0.3% |
+| 60d | +0.0185 | +0.51 | +0.266% | +0.46 | −0.1% |
+
+**The replication test that decided it:**
+
+| Sample | 20d IC | t (NW) |
+|---|---|---|
+| 1.4 years (68 decisions) | +0.0479 | **+2.22** |
+| 5 years (193 decisions) | +0.0242 | **+1.12** |
+
+The apparently-significant finding **halved and lost significance** on 3× the
+data. Classic regression-to-the-mean of a lucky subsample. Note also that the
+"monotonic IC increase with horizon" seen in the small sample **disappeared** —
+the true IC is flat at ~+0.02 across all horizons.
+
+**Conclusion: zero-shot Kronos on NSE large-caps has a real but tiny ranking
+signal (~IC 0.02) that is neither statistically significant nor economically
+tradeable.** Best-case net +1.4%/yr is below a fixed deposit, before market
+impact, and measured against an equal-weight universe that isn't itself a
+tradeable benchmark. **This closes the zero-shot Kronos question.**
+
+Methodological lesson worth more than the result: *always test whether a
+finding replicates on more data before acting on it.* One extra hour of compute
+prevented building a strategy on a coin flip.
+
 ## 3b. Kronos daily-ranking test (2026-07-28) — the informative failure
 
 18-name universe, 71 weekly decisions, 5-day horizon, zero-shot Kronos-small:
