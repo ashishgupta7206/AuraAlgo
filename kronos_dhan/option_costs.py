@@ -1,19 +1,23 @@
-"""Current NSE equity-options transaction-cost model.
+"""NSE equity-options transaction-cost models.
 
 The model is deliberately explicit because option edges are often small relative
-to four-leg brokerage, bid/ask spread, slippage and taxes. Rates reflect the
-post-1-April-2026 STT regime and are configurable for stress testing.
+to brokerage, spread, slippage and taxes.  The default reflects the post-March
+2026 NSE/IPFT and post-April 2026 STT regime.  Historical research should use
+``historical_option_cost_model`` so statutory changes are not backfilled.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date
+
+import pandas as pd
 
 
 @dataclass(frozen=True)
 class OptionCostModel:
     brokerage_per_order: float = 20.0
-    exchange_txn_pct: float = 0.03553
+    exchange_txn_pct: float = 0.03552
     sebi_pct: float = 0.0001
     ipft_pct: float = 0.0000001
     gst_pct: float = 18.0
@@ -56,3 +60,48 @@ class OptionCostModel:
     ) -> float:
         """Cost an arbitrary strategy from ``(side, premium, quantity)`` legs."""
         return sum(self.order_cost(price, qty, side) for side, price, qty in entry_legs + exit_legs)
+
+
+def historical_option_cost_model(
+    trade_date: date | str | pd.Timestamp,
+) -> OptionCostModel:
+    """Return the preregistered date-aware long-option cost regime.
+
+    Before October 2024, NSE option transaction charges were member-volume
+    tiered.  The historical backtest deliberately uses the highest variable
+    tier (excluding the tiny fixed first tier) as a conservative client-cost
+    approximation.  Gross results remain stored separately for later
+    contract-note reconciliation.
+    """
+
+    day = pd.Timestamp(trade_date).normalize()
+    october_2024 = pd.Timestamp("2024-10-01")
+    march_2026 = pd.Timestamp("2026-03-01")
+    april_2026 = pd.Timestamp("2026-04-01")
+    april_2023 = pd.Timestamp("2023-04-01")
+
+    if day < april_2023:
+        exchange_txn_pct = 0.053
+        ipft_pct = 0.0000001
+    elif day < october_2024:
+        exchange_txn_pct = 0.050
+        ipft_pct = 0.0005
+    elif day < march_2026:
+        exchange_txn_pct = 0.03503
+        ipft_pct = 0.0005
+    else:
+        exchange_txn_pct = 0.03552
+        ipft_pct = 0.0000001
+
+    if day < october_2024:
+        stt_sell_pct = 0.0625
+    elif day < april_2026:
+        stt_sell_pct = 0.10
+    else:
+        stt_sell_pct = 0.15
+
+    return OptionCostModel(
+        exchange_txn_pct=exchange_txn_pct,
+        ipft_pct=ipft_pct,
+        stt_sell_pct=stt_sell_pct,
+    )

@@ -113,6 +113,64 @@ class RollingOptionPanel:
         if not matches:
             self._fixed_cache[cache_key] = None
             return None
+        result = self._resolve_fixed_matches(matches)
+        self._fixed_cache[cache_key] = result
+        return result
+
+    def fixed_strike_bars(
+        self,
+        option_type: str,
+        strike: float,
+        timestamps: pd.DatetimeIndex,
+        *,
+        tolerance: float = 1e-6,
+    ) -> list[HistoricalOptionBar | None]:
+        """Vectorized fixed-contract lookup for a complete path."""
+
+        option_type = option_type.upper()
+        requested = pd.DatetimeIndex(pd.to_datetime(timestamps))
+        unique_requested = requested.unique()
+        requested_set = set(unique_requested)
+        grouped: dict[pd.Timestamp, list[HistoricalOptionBar]] = {}
+        for (side, offset), frame in self.frames.items():
+            if side != option_type or frame.empty:
+                continue
+            selected = frame.loc[frame.index.isin(requested_set)]
+            if selected.empty:
+                continue
+            numeric_strike = pd.to_numeric(
+                selected["strike"],
+                errors="coerce",
+            )
+            selected = selected.loc[
+                (numeric_strike - float(strike)).abs() <= tolerance
+            ]
+            for timestamp, row in selected.iterrows():
+                ts = pd.Timestamp(timestamp)
+                grouped.setdefault(ts, []).append(
+                    self._bar(option_type, offset, ts, row)
+                )
+        resolved: dict[pd.Timestamp, HistoricalOptionBar | None] = {}
+        for timestamp in unique_requested:
+            ts = pd.Timestamp(timestamp)
+            cache_key = (option_type, float(strike), ts)
+            if cache_key in self._fixed_cache:
+                resolved[ts] = self._fixed_cache[cache_key]
+                continue
+            matches = grouped.get(ts, [])
+            result = (
+                self._resolve_fixed_matches(matches)
+                if matches
+                else None
+            )
+            self._fixed_cache[cache_key] = result
+            resolved[ts] = result
+        return [resolved[pd.Timestamp(timestamp)] for timestamp in requested]
+
+    @staticmethod
+    def _resolve_fixed_matches(
+        matches: list[HistoricalOptionBar],
+    ) -> HistoricalOptionBar | None:
         # Adjacent relative buckets can occasionally duplicate a strike during
         # an ATM transition.  Their candles should agree; choose the most
         # liquid observation and reject materially inconsistent duplicates.
@@ -122,11 +180,8 @@ class RollingOptionPanel:
             max(opens) - min(opens) > 0.051
             or max(closes) - min(closes) > 0.051
         ):
-            self._fixed_cache[cache_key] = None
             return None
-        result = max(matches, key=lambda bar: (bar.volume, bar.oi))
-        self._fixed_cache[cache_key] = result
-        return result
+        return max(matches, key=lambda bar: (bar.volume, bar.oi))
 
     @staticmethod
     def _bar(

@@ -164,3 +164,47 @@ def test_daily_history_records_non_trading_weekdays(monkeypatch, tmp_path):
     assert len(manifest) == 2
     assert manifest["schema"].tolist() == ["non_trading_day", "udiff"]
     assert history["date"].tolist() == [pd.Timestamp("2026-01-02")]
+
+
+def test_daily_history_accepts_observed_special_weekend_session(
+    monkeypatch, tmp_path
+):
+    def fake_fetch(day, **kwargs):
+        day = pd.Timestamp(day)
+        return BhavcopyFile(
+            day,
+            tmp_path / "x.zip",
+            "https://example.test/x",
+            "udiff",
+        )
+
+    monkeypatch.setattr("kronos_dhan.fno_history.fetch_bhavcopy", fake_fetch)
+    monkeypatch.setattr(
+        "kronos_dhan.fno_history.read_bhavcopy",
+        lambda item: pd.DataFrame({"unused": [1]}),
+    )
+    monkeypatch.setattr(
+        "kronos_dhan.fno_history.normalize_stock_snapshot",
+        lambda raw, trading_date, schema, source_url: pd.DataFrame(
+            {
+                "date": [pd.Timestamp(trading_date)],
+                "symbol": ["ABC"],
+                "lot_size": [100],
+                "strike_interval": [5.0],
+            }
+        ),
+    )
+    sessions = ["2026-01-02", "2026-01-03"]
+    history, manifest = build_daily_history(
+        "2026-01-01",
+        "2026-01-03",
+        sessions=sessions,
+    )
+    assert manifest["date"].tolist() == [
+        pd.Timestamp("2026-01-02"),
+        pd.Timestamp("2026-01-03"),
+    ]
+    assert history["date"].tolist() == [
+        pd.Timestamp("2026-01-02"),
+        pd.Timestamp("2026-01-03"),
+    ]

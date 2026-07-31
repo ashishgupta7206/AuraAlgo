@@ -65,32 +65,38 @@ def test_stitched_panel_rebases_next_expiry_after_front_expiry(monkeypatch):
 
 def test_missing_post_entry_history_charges_full_premium_loss():
     index = pd.to_datetime(
-        ["2026-01-05 09:49", "2026-01-05 09:50"]
+        [
+            "2026-01-05 09:49",
+            "2026-01-05 09:50",
+            "2026-01-05 09:51",
+        ]
     )
     option = pd.DataFrame(
         {
-            "open": [10.0, 10.0],
-            "high": [10.2, 10.2],
-            "low": [9.8, 9.8],
-            "close": [10.0, 10.0],
-            "iv": [20.0, 20.0],
-            "volume": [1000, 1000],
-            "strike": [95.0, 95.0],
-            "oi": [5000, 5000],
-            "spot": [100.0, 100.0],
+            "open": [10.0, 10.0, 10.0],
+            "high": [10.2, 10.2, 10.2],
+            "low": [9.8, 9.8, 9.8],
+            "close": [10.0, 10.0, 10.0],
+            "iv": [20.0, 20.0, 20.0],
+            "volume": [1000, 1000, 1000],
+            "strike": [95.0, 95.0, 95.0],
+            "oi": [5000, 5000, 5000],
+            "spot": [100.0, 100.0, 100.0],
         },
         index=index,
     )
     panel = RollingOptionPanel({("CALL", -1): option})
     underlying = pd.DataFrame(
         {
-            "open": [100.0],
-            "high": [100.5],
-            "low": [99.5],
-            "close": [100.0],
-            "volume": [100],
+            "open": [100.0, 100.0],
+            "high": [100.5, 100.5],
+            "low": [99.5, 99.5],
+            "close": [100.0, 100.0],
+            "volume": [100, 100],
         },
-        index=pd.to_datetime(["2026-01-05 09:50"]),
+        index=pd.to_datetime(
+            ["2026-01-05 09:50", "2026-01-05 09:51"]
+        ),
     )
     event = SetupEvent(
         "X",

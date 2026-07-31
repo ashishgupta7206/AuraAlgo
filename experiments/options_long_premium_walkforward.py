@@ -137,7 +137,7 @@ def run(start: str, end: str, *, refresh: bool = False) -> dict:
         "candidate_count": len(candidates),
         "candidates": [candidate.key for candidate in candidates],
         "expired_option_expiry_code": 1,
-        "expired_option_expiry_meaning": "near expiry (current one-based API)",
+        "expired_option_expiry_meaning": "near expiry (current one-based endpoint)",
         "cost_model": asdict(costs),
         "folds": int(len(folds)),
         "selected_folds": int(len(selected)),

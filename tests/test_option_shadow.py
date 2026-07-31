@@ -397,8 +397,10 @@ def test_daily_horizon_starts_after_last_completed_bar_and_keeps_price_anchor():
 
     original_forecaster = shadow_mod.KronosForecaster
     original_fetch = shadow_mod.fetch_timeframe
+    original_now = shadow_mod.now_ist
     shadow_mod.KronosForecaster = FakeForecaster
     shadow_mod.fetch_timeframe = lambda *args, **kwargs: frame
+    shadow_mod.now_ist = lambda: datetime(2026, 7, 28, 10, 0)
     try:
         cfg = {
             "kronos": {},
@@ -414,6 +416,7 @@ def test_daily_horizon_starts_after_last_completed_bar_and_keeps_price_anchor():
     finally:
         shadow_mod.KronosForecaster = original_forecaster
         shadow_mod.fetch_timeframe = original_fetch
+        shadow_mod.now_ist = original_now
     assert signal is not None
     assert signal.reference_price == 100.0
     assert abs(signal.forecast_terminal_spot - 110.0) < 1e-9

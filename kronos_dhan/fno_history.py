@@ -12,6 +12,7 @@ from datetime import date
 from io import BytesIO
 from pathlib import Path
 import time
+from typing import Iterable
 from zipfile import ZipFile
 
 import numpy as np
@@ -338,8 +339,14 @@ def build_daily_history(
     end: str | date,
     *,
     refresh: bool = False,
+    sessions: Iterable[str | date | pd.Timestamp] | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Fetch every available weekday snapshot for exact trading-date metadata."""
+    """Fetch exact trading-date metadata.
+
+    ``sessions`` should be the observed exchange-session calendar when it is
+    available.  Falling back to weekdays preserves the standalone downloader's
+    historical behavior, but would omit special weekend trading sessions.
+    """
     start_day = pd.Timestamp(start).normalize()
     end_day = pd.Timestamp(end).normalize()
     if end_day < start_day:
@@ -347,8 +354,14 @@ def build_daily_history(
     snapshots, manifest = [], []
     http = requests.Session()
     http.headers.update(HEADERS)
-    weekdays = pd.date_range(start_day, end_day, freq="B")
-    for number, day in enumerate(weekdays, 1):
+    if sessions is None:
+        requested = pd.DatetimeIndex(pd.date_range(start_day, end_day, freq="B"))
+    else:
+        requested = pd.DatetimeIndex(pd.to_datetime(list(sessions))).normalize()
+        requested = requested[
+            (requested >= start_day) & (requested <= end_day)
+        ].drop_duplicates().sort_values()
+    for number, day in enumerate(requested, 1):
         try:
             item = fetch_bhavcopy(
                 day,
@@ -396,8 +409,8 @@ def build_daily_history(
                     "error": str(exc)[:500],
                 }
             )
-        if number % 25 == 0 or number == len(weekdays):
-            print(f"{number}/{len(weekdays)} weekdays", flush=True)
+        if number % 25 == 0 or number == len(requested):
+            print(f"{number}/{len(requested)} requested sessions", flush=True)
     history = (
         pd.concat(snapshots, ignore_index=True)
         if snapshots
@@ -464,7 +477,7 @@ def contract_metadata_at(
     min_dte: int = 7,
     max_dte: int = 35,
 ) -> dict | None:
-    """Point-in-time metadata and one-based expired-option expiry code."""
+    """Point-in-time metadata and Dhan's one-based rolling-option expiry code."""
     day = pd.Timestamp(event_date).normalize()
     rows = history[
         history["symbol"].astype(str).eq(str(symbol))

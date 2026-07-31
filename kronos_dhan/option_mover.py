@@ -693,26 +693,35 @@ def simulate_long_option(
     exit_price, exit_time, reason = float(ordered[-1].close), ordered[-1].timestamp, "data_end"
 
     underlying = underlying_bars.sort_index() if underlying_bars is not None else None
+    breach_times = pd.DatetimeIndex([])
+    if structure_stop is not None and underlying is not None:
+        breach_mask = (
+            underlying["low"].astype(float).le(structure_stop)
+            if direction == "call"
+            else underlying["high"].astype(float).ge(structure_stop)
+        )
+        breach_times = pd.DatetimeIndex(
+            underlying.index[breach_mask.to_numpy()]
+        )
     previous_option_time: pd.Timestamp | None = None
     for i, bar in enumerate(ordered):
         invalid_time = None
-        if structure_stop is not None and underlying is not None:
+        if len(breach_times):
+            bar_time = pd.Timestamp(bar.timestamp)
             if previous_option_time is None:
-                window = underlying.loc[
-                    underlying.index == pd.Timestamp(bar.timestamp)
-                ]
+                left = int(breach_times.searchsorted(bar_time, side="left"))
             else:
-                window = underlying.loc[
-                    (underlying.index > previous_option_time)
-                    & (underlying.index <= pd.Timestamp(bar.timestamp))
-                ]
-            invalid_mask = (
-                window["low"].astype(float).le(structure_stop)
-                if direction == "call"
-                else window["high"].astype(float).ge(structure_stop)
+                left = int(
+                    breach_times.searchsorted(
+                        previous_option_time,
+                        side="right",
+                    )
+                )
+            right = int(
+                breach_times.searchsorted(bar_time, side="right")
             )
-            if invalid_mask.any():
-                invalid_time = pd.Timestamp(invalid_mask[invalid_mask].index[0])
+            if left < right:
+                invalid_time = pd.Timestamp(breach_times[left])
 
         # Conservative intrabar order: an already-active stop is checked before
         # a target. Gap fills use the worse open.
@@ -748,8 +757,11 @@ def simulate_long_option(
             if open_r >= 1.5:
                 trailing_stop = max(trailing_stop, peak - 0.75 * initial_risk)
 
-        session_dates = list(dict.fromkeys(pd.Timestamp(x.timestamp).normalize() for x in ordered[: i + 1]))
-        if len(session_dates) >= 2 and pd.Timestamp(bar.timestamp).time() >= time(15, 15):
+        is_second_session = (
+            len(sessions) >= 2
+            and pd.Timestamp(bar.timestamp).normalize() == sessions[1]
+        )
+        if is_second_session and pd.Timestamp(bar.timestamp).time() >= time(15, 15):
             exit_price, exit_time, reason = float(bar.close), bar.timestamp, "time_exit"
             break
         previous_option_time = pd.Timestamp(bar.timestamp)

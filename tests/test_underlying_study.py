@@ -1,5 +1,6 @@
 import numpy as np
 import pandas as pd
+import pytest
 
 from kronos_dhan.option_mover import (
     SetupEvent,
@@ -7,6 +8,7 @@ from kronos_dhan.option_mover import (
     detect_setups_session,
 )
 from kronos_dhan.underlying_study import (
+    align_official_cash_reference,
     direction_placebo_event,
     event_outcome,
     mover_baseline_event,
@@ -14,6 +16,65 @@ from kronos_dhan.underlying_study import (
     selected_symbol_sessions,
     simulate_underlying_trade,
 )
+
+
+def test_official_previous_close_is_aligned_to_adjusted_intraday_scale():
+    index = pd.to_datetime(
+        [
+            "2024-08-01 09:15",
+            "2024-08-01 09:20",
+            "2024-08-02 09:15",
+        ]
+    )
+    frame = pd.DataFrame(
+        {
+            "open": [50.0, 50.5, 51.0],
+            "high": [51.0, 51.0, 52.0],
+            "low": [49.0, 50.0, 50.0],
+            "close": [50.5, 50.75, 51.5],
+            "volume": [100, 100, 100],
+        },
+        index=index,
+    )
+    official = pd.DataFrame(
+        {
+            "date": pd.to_datetime(["2024-08-01", "2024-08-02"]),
+            "open": [100.0, 102.0],
+            "prev_close": [98.0, 100.0],
+        }
+    )
+    aligned = align_official_cash_reference(frame, official)
+    assert aligned.loc[pd.Timestamp("2024-08-01"), "previous_close"] == 49.0
+    assert aligned.loc[pd.Timestamp("2024-08-02"), "previous_close"] == 50.0
+    assert (
+        aligned.loc[pd.Timestamp("2024-08-02"), "previous_close_source"]
+        == "official_previous_close_scaled_by_known_open"
+    )
+
+
+def test_small_open_auction_difference_keeps_official_price_scale():
+    frame = pd.DataFrame(
+        {
+            "open": [100.4],
+            "high": [101.0],
+            "low": [99.0],
+            "close": [100.5],
+            "volume": [100],
+        },
+        index=pd.DatetimeIndex(["2026-01-05 09:15"]),
+    )
+    official = pd.DataFrame(
+        {
+            "date": [pd.Timestamp("2026-01-05")],
+            "open": [100.0],
+            "prev_close": [99.0],
+        }
+    )
+    aligned = align_official_cash_reference(frame, official)
+    row = aligned.iloc[0]
+    assert row["raw_open_scale"] == pytest.approx(1.004)
+    assert row["corporate_action_scale"] == pytest.approx(1.0)
+    assert row["previous_close"] == pytest.approx(99.0)
 
 
 def test_underlying_outcome_enters_next_bar_open_and_signs_put():

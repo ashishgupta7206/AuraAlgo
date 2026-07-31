@@ -54,7 +54,24 @@ class DhanClient:
         self._last_request_ts = time.time()
         if resp.status_code != 200:
             raise DhanError(f"POST {path} -> HTTP {resp.status_code}: {resp.text[:500]}")
-        return resp.json()
+        try:
+            data = resp.json()
+        except ValueError as exc:
+            raise DhanError(
+                f"POST {path} -> HTTP 200 invalid JSON: {resp.text[:500]}"
+            ) from exc
+        if isinstance(data, dict) and (
+            data.get("errorCode")
+            or data.get("errorType")
+            or data.get("errorMessage")
+            or str(data.get("status", "")).lower()
+            in {"error", "failed", "failure"}
+        ):
+            raise DhanError(
+                f"POST {path} -> HTTP 200 API error: "
+                f"{str(data)[:500]}"
+            )
+        return data
 
     @staticmethod
     def _candles_to_df(data: dict) -> pd.DataFrame:
@@ -337,9 +354,13 @@ class DhanClient:
         expiry_flag = expiry_flag.upper()
         if expiry_flag not in ("WEEK", "MONTH"):
             raise ValueError(f"expiry_flag must be WEEK or MONTH, got {expiry_flag}")
+        # `/charts/rollingoption` is one-based even though Dhan's generic
+        # annexure has historically documented a conflicting zero-based enum.
+        # The endpoint and Dhan support use 1=near, 2=next, 3=far; the server
+        # rejects 0 as a missing expiryCode.
         if int(expiry_code) not in (1, 2, 3):
             raise ValueError(
-                "expired-option expiry_code must be 1 (near), 2 (next), "
+                "rolling-option expiry_code must be 1 (near), 2 (next), "
                 "or 3 (far)"
             )
         option_type = option_type.upper()

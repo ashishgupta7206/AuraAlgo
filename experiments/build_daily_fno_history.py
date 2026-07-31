@@ -17,10 +17,35 @@ from kronos_dhan.config import CACHE_DIR
 from kronos_dhan.fno_history import build_daily_history
 
 OUT = CACHE_DIR / "fno_history"
+OBSERVED_SESSIONS = (
+    CACHE_DIR
+    / "option_mover"
+    / "true_watchlists"
+    / "checkpoint_returns.parquet"
+)
 
 
-def run(start: str, end: str, refresh: bool = False) -> dict:
-    history, manifest = build_daily_history(start, end, refresh=refresh)
+def run(
+    start: str,
+    end: str,
+    refresh: bool = False,
+    *,
+    use_observed_sessions: bool = True,
+) -> dict:
+    sessions = None
+    session_source = "weekday_fallback"
+    if use_observed_sessions and OBSERVED_SESSIONS.exists():
+        session_frame = pd.read_parquet(OBSERVED_SESSIONS, columns=["date"])
+        sessions = pd.DatetimeIndex(
+            pd.to_datetime(session_frame["date"]).dropna().unique()
+        )
+        session_source = str(OBSERVED_SESSIONS)
+    history, manifest = build_daily_history(
+        start,
+        end,
+        refresh=refresh,
+        sessions=sessions,
+    )
     OUT.mkdir(parents=True, exist_ok=True)
     history_path = OUT / "daily_membership.parquet"
     history.to_parquet(history_path, index=False)
@@ -31,6 +56,8 @@ def run(start: str, end: str, refresh: bool = False) -> dict:
         "status": "complete" if not history.empty and errors.empty else "incomplete",
         "start": start,
         "end": end,
+        "session_source": session_source,
+        "sessions_requested": len(manifest),
         "weekdays_requested": len(manifest),
         "trading_days_loaded": len(trading),
         "non_trading_weekdays": int(
@@ -72,8 +99,18 @@ def main() -> None:
         .isoformat(),
     )
     parser.add_argument("--refresh", action="store_true")
+    parser.add_argument(
+        "--weekday-fallback",
+        action="store_true",
+        help="ignore the observed exchange-session calendar",
+    )
     args = parser.parse_args()
-    run(args.start, args.end, args.refresh)
+    run(
+        args.start,
+        args.end,
+        args.refresh,
+        use_observed_sessions=not args.weekday_fallback,
+    )
 
 
 if __name__ == "__main__":

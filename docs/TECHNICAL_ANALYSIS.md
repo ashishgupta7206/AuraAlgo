@@ -137,11 +137,15 @@ explicit gate.
   create a missing day. This is a good example of the codebase's general posture:
   handle the ambiguity rather than assume a reading.
 
-**Resolved API defect.** The expired-options endpoint uses one-based expiry codes
-(1 = near, 2 = next, 3 = far), which conflicts with a legacy zero-based annexure.
-A read-only live probe confirmed code `0` is rejected. All defaults, metadata
-lookups, expiry stitching, experiments, and regression tests were migrated to the
-one-based convention.
+**Resolved API defect.** Dhan's generic v2 Annexure has historically listed a
+zero-based expiry enum, but the `/charts/rollingoption` endpoint is one-based:
+`1 = near`, `2 = next`, and `3 = far`.  Dhan support documents that endpoint
+mapping, and a read-only probe confirmed that the server rejects `0` as a
+missing `expiryCode`.  The historical planner, request stitching, client
+validation, and regression tests therefore use the endpoint-specific one-based
+mapping.  Historical smoke audits also bind the requested code to the
+point-in-time NSE expiry selected for the event, so an API response cannot
+silently validate the wrong contract month.
 
 ### 3.2 Timeframe construction
 

@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 
 from .option_mover import SetupEvent, detect_setups_session
+from .mover_universe import causal_open_scale
 
 
 def _session_slice(frame: pd.DataFrame, session: pd.Timestamp) -> pd.DataFrame:
@@ -34,6 +35,63 @@ def _two_session_future(
     return eligible[eligible.index.normalize().isin(allowed)].head(max_bars)
 
 
+def align_official_cash_reference(
+    frame: pd.DataFrame,
+    cash_reference: pd.DataFrame,
+) -> pd.DataFrame:
+    """Put official previous closes onto an adjusted intraday price scale.
+
+    Dhan's historical intraday series can be retrospectively adjusted for
+    corporate actions while the NSE bhavcopy is contemporaneous.  The session
+    open is already known by every screening checkpoint, so the causal scale is
+    the first intraday open divided by the official session open.
+    """
+    required = {"date", "open", "prev_close"}
+    missing = required.difference(cash_reference.columns)
+    if missing:
+        raise ValueError(
+            f"cash reference missing columns: {sorted(missing)}"
+        )
+    data = frame if frame.index.is_monotonic_increasing else frame.sort_index()
+    session = pd.DatetimeIndex(pd.to_datetime(data.index)).normalize()
+    intraday_open = (
+        pd.Series(
+            pd.to_numeric(data["open"], errors="coerce").to_numpy(),
+            index=session,
+        )
+        .groupby(level=0)
+        .first()
+    )
+    cash = cash_reference.loc[:, ["date", "open", "prev_close"]].copy()
+    cash["date"] = pd.to_datetime(cash["date"]).dt.normalize()
+    if cash["date"].duplicated().any():
+        raise ValueError("cash-reference sessions must be unique")
+    cash = cash.set_index("date").reindex(intraday_open.index)
+    official_open = pd.to_numeric(cash["open"], errors="coerce")
+    previous_close = pd.to_numeric(cash["prev_close"], errors="coerce")
+    raw_scale, scale = causal_open_scale(
+        intraday_open,
+        official_open,
+    )
+    scale = scale.where(previous_close.gt(0))
+    aligned = pd.DataFrame(
+        {
+            "official_previous_close": previous_close,
+            "official_open": official_open,
+            "intraday_open": intraday_open,
+            "raw_open_scale": raw_scale,
+            "corporate_action_scale": scale,
+            "previous_close": previous_close * scale,
+        },
+        index=intraday_open.index,
+    )
+    aligned.index.name = "date"
+    aligned["previous_close_source"] = (
+        "official_previous_close_scaled_by_known_open"
+    )
+    return aligned
+
+
 def selected_symbol_sessions(selected: pd.DataFrame) -> pd.DataFrame:
     """One earliest-selection record for each accumulated symbol-session."""
     ordered = selected.copy()
@@ -54,11 +112,22 @@ def generate_setup_events_for_frame(
     selections: pd.DataFrame,
     *,
     cooldown: pd.Timedelta = pd.Timedelta(hours=1),
+    previous_close_by_session: pd.Series | None = None,
 ) -> list[SetupEvent]:
     data = frame if frame.index.is_monotonic_increasing else frame.sort_index()
     events: list[SetupEvent] = []
-    daily_last = data.groupby(data.index.normalize())["close"].last()
-    previous = daily_last.shift(1)
+    if previous_close_by_session is None:
+        daily_last = data.groupby(data.index.normalize())["close"].last()
+        previous = daily_last.shift(1)
+    else:
+        previous = pd.to_numeric(
+            pd.Series(previous_close_by_session), errors="coerce"
+        )
+        previous.index = pd.DatetimeIndex(
+            pd.to_datetime(previous.index)
+        ).normalize()
+        if previous.index.has_duplicates:
+            raise ValueError("previous-close sessions must be unique")
     for selection in selections.itertuples(index=False):
         session = pd.Timestamp(selection.date).normalize()
         if session not in previous.index or not np.isfinite(previous.loc[session]):

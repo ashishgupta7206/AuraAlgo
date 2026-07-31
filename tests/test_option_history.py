@@ -62,6 +62,23 @@ def test_inconsistent_duplicate_contract_bars_fail_closed():
     assert panel.fixed_strike_bar("CALL", 25000, "2026-07-01 15:15") is None
 
 
+def test_vectorized_fixed_path_matches_single_bar_lookup():
+    panel = RollingOptionPanel(
+        {
+            ("CALL", 0): _frame([25000, 25100], [100, 150]),
+            ("CALL", -1): _frame([24900, 25000], [125, 70]),
+        }
+    )
+    timestamps = panel.timestamps
+    bulk = panel.fixed_strike_bars("CALL", 25000, timestamps)
+    singles = [
+        panel.fixed_strike_bar("CALL", 25000, timestamp)
+        for timestamp in timestamps
+    ]
+    assert bulk == singles
+    assert [bar.close if bar else None for bar in bulk] == [100, 70]
+
+
 def test_fetch_panel_caches_each_request():
     class FakeClient:
         def __init__(self):
@@ -108,6 +125,34 @@ def test_expired_option_history_rejects_legacy_zero_based_expiry_code():
             "2026-07-01",
             "2026-07-02",
             expiry_code=0,
+        )
+
+
+def test_http_200_dhan_error_payload_is_not_treated_as_empty_history(
+    monkeypatch,
+):
+    class ErrorResponse:
+        status_code = 200
+        text = '{"errorCode":"807","errorMessage":"token expired"}'
+
+        @staticmethod
+        def json():
+            return {
+                "errorCode": "807",
+                "errorMessage": "token expired",
+            }
+
+    client = DhanClient("client", "token")
+    monkeypatch.setattr(
+        client.session,
+        "post",
+        lambda *args, **kwargs: ErrorResponse(),
+    )
+    with pytest.raises(DhanError, match="HTTP 200 API error"):
+        client.rolling_option_history(
+            13,
+            "2026-07-01",
+            "2026-07-02",
         )
 
 

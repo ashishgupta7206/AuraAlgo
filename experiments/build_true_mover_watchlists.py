@@ -18,6 +18,7 @@ from kronos_dhan.mover_universe import checkpoint_returns, true_mover_watchlists
 DATA = CACHE_DIR / "option_mover" / "full_underlyings"
 HISTORY_DIR = CACHE_DIR / "fno_history"
 OUT = CACHE_DIR / "option_mover" / "true_watchlists"
+CASH_REFERENCE = CACHE_DIR / "nse_cash_daily" / "cash_daily.parquet"
 
 
 def run(min_coverage: float = 0.95) -> dict:
@@ -30,6 +31,20 @@ def run(min_coverage: float = 0.95) -> dict:
         else HISTORY_DIR / "monthly_membership.parquet"
     )
     history = pd.read_parquet(history_path)
+    if not CASH_REFERENCE.exists():
+        raise FileNotFoundError(
+            "official NSE cash reference is missing; run "
+            "experiments/build_nse_cash_reference.py first"
+        )
+    cash = pd.read_parquet(CASH_REFERENCE)
+    cash["date"] = pd.to_datetime(cash["date"]).dt.normalize()
+    cash["symbol"] = cash["symbol"].astype(str).str.upper()
+    if cash.duplicated(["date", "symbol"]).any():
+        raise ValueError("official cash reference has duplicate symbol-days")
+    reference_lookup = {
+        symbol: group.set_index("date")[["prev_close", "open"]]
+        for symbol, group in cash.groupby("symbol", sort=False)
+    }
     pieces, failures = [], {}
     for row in mapping.dropna(subset=["security_id"]).itertuples(index=False):
         path = DATA / f"{int(row.security_id)}_5m.parquet"
@@ -37,7 +52,15 @@ def run(min_coverage: float = 0.95) -> dict:
             failures[row.historical_symbol] = "missing_underlying_file"
             continue
         try:
-            values = checkpoint_returns(pd.read_parquet(path))
+            reference = reference_lookup.get(
+                str(row.historical_symbol).upper(),
+                pd.DataFrame(columns=["prev_close", "open"]),
+            )
+            values = checkpoint_returns(
+                pd.read_parquet(path),
+                previous_close_by_session=reference["prev_close"],
+                official_open_by_session=reference["open"],
+            )
             if values.empty:
                 failures[row.historical_symbol] = "no_checkpoint_data"
                 continue
@@ -47,11 +70,29 @@ def run(min_coverage: float = 0.95) -> dict:
         except Exception as exc:
             failures[row.historical_symbol] = str(exc)[:300]
     returns = pd.concat(pieces, ignore_index=True) if pieces else pd.DataFrame()
+    return_dates = set(pd.to_datetime(returns["date"]).dt.normalize())
+    cash_dates = set(pd.to_datetime(cash["date"]).dt.normalize())
+    missing_cash_dates = sorted(return_dates.difference(cash_dates))
+    if missing_cash_dates:
+        raise ValueError(
+            "official cash reference is incomplete for observed sessions: "
+            f"{[str(day.date()) for day in missing_cash_dates[:20]]}"
+        )
+    membership_dates = set(pd.to_datetime(history["date"]).dt.normalize())
+    missing_membership_dates = sorted(
+        return_dates.difference(membership_dates)
+    )
+    if missing_membership_dates:
+        raise ValueError(
+            "exact F&O membership is incomplete for observed sessions: "
+            f"{[str(day.date()) for day in missing_membership_dates[:20]]}"
+        )
     selected, audit = true_mover_watchlists(
         returns,
         history,
         top_n=int(cfg["option_mover"]["movers_each_side"]),
         min_universe_coverage=min_coverage,
+        require_exact_membership=True,
     )
     OUT.mkdir(parents=True, exist_ok=True)
     returns.to_parquet(OUT / "checkpoint_returns.parquet", index=False)
@@ -61,6 +102,8 @@ def run(min_coverage: float = 0.95) -> dict:
     summary = {
         "status": "complete",
         "membership_source": str(history_path),
+        "previous_close_source": str(CASH_REFERENCE),
+        "official_previous_close": True,
         "symbols_with_returns": int(returns["symbol"].nunique()) if len(returns) else 0,
         "sessions": int(returns["date"].nunique()) if len(returns) else 0,
         "accepted_session_checkpoints": len(accepted),

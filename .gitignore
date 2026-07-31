@@ -2,11 +2,13 @@
 __pycache__/
 *.pyc
 .venv/
+.venv-gpu/
 venv/
 vendor/
 data_cache/
 ml_artifacts/
 papers/
+research_papers/*.pdf
 logs/
 tmp/
 output/
@@ -19,3 +21,5 @@ orders_log.json
 paper_trades.json.lock
 orders_log.json.lock
 *.log
+docs/.handbook_render_*/
+docs/qa_interview_handbook_*/

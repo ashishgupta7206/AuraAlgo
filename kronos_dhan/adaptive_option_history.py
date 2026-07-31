@@ -41,16 +41,24 @@ def required_offsets_for_fixed_strike(
     signal_complete: pd.Timestamp,
     strike_interval: float,
     max_offset: int = 3,
+    minimum_entry_latency_minutes: int = 1,
 ) -> FixedStrikeNeed | None:
     """Infer only the relative buckets needed to follow one actual strike."""
     if strike_interval <= 0:
         raise ValueError("strike_interval must be positive")
+    if minimum_entry_latency_minutes != 1:
+        raise ValueError(
+            "minimum_entry_latency_minutes is preregistered at one"
+        )
     signal_complete = pd.Timestamp(signal_complete)
     prior_timestamps = base_panel.timestamps[
         base_panel.timestamps < signal_complete
     ]
+    entry_not_before = signal_complete + pd.Timedelta(
+        minutes=minimum_entry_latency_minutes
+    )
     entry_timestamps = base_panel.timestamps[
-        base_panel.timestamps >= signal_complete
+        base_panel.timestamps >= entry_not_before
     ]
     if prior_timestamps.empty or entry_timestamps.empty:
         return None

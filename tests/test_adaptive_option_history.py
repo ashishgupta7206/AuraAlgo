@@ -31,5 +31,6 @@ def test_adaptive_offsets_follow_same_strike_as_atm_moves():
     )
     assert need is not None
     assert need.strike == 95
-    assert need.required_offsets == (-3, -2, -1)
+    assert need.entry_time == index[2]
+    assert need.required_offsets == (-3, -1)
     assert not need.outside_available_window

@@ -105,7 +105,10 @@ def _label_event(
 ):
     signal_complete = event.timestamp + pd.Timedelta(minutes=5)
     prior_timestamps = panel.timestamps[panel.timestamps < signal_complete]
-    entry_timestamps = panel.timestamps[panel.timestamps >= signal_complete]
+    entry_timestamps = panel.timestamps[
+        panel.timestamps
+        >= signal_complete + pd.Timedelta(minutes=1)
+    ]
     if prior_timestamps.empty or entry_timestamps.empty:
         return None
     selection_time = prior_timestamps[-1]
